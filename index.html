@@ -34,10 +34,87 @@
         100% { background-position: 0% 200%; }
       }
     </style>
-    <script type="module" crossorigin src="./assets/index-D8quFPWY.js"></script>
+    <!-- 暂停原程序，等云端数据拉回来再启动 -->
+    <script type="text/plain" id="orig-app-script" data-src="./assets/index-D8quFPWY.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-BMhfEvuD.css">
   </head>
   <body>
     <div id="root"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script>
+      (async function () {
+        const SUPABASE_URL = 'https://gsrygrucpzynitjhfnri.supabase.co';
+        const SUPABASE_ANON_KEY = 'sb_publishable_RUsZPm3luCWUSPSgmHD3JA_CoGD5LuW';
+
+        const { createClient } = window.supabase;
+        const db = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        // 1. 先从云端拉数据，写回浏览器本地
+        try {
+          const { data, error } = await db
+            .from('local_storage_sync')
+            .select('key, value');
+
+          if (!error && data) {
+            for (const row of data) {
+              if (row.value !== null && row.value !== undefined) {
+                window.localStorage.setItem(row.key, row.value);
+              }
+            }
+          }
+        } catch (e) {
+          console.warn('拉取云端失败，先用本地数据启动', e);
+        }
+
+        // 2. 启动原来的网页程序
+        const stub = document.getElementById('orig-app-script');
+        if (stub) {
+          const real = document.createElement('script');
+          real.type = 'module';
+          real.crossOrigin = 'anonymous';
+          real.src = stub.dataset.src;
+          document.head.appendChild(real);
+        }
+
+        // 3. 拦截本地保存，自动上传到 Supabase
+        let syncEnabled = false;
+        const origSetItem = Storage.prototype.setItem;
+        const origRemoveItem = Storage.prototype.removeItem;
+
+        Storage.prototype.setItem = function (key, value) {
+          origSetItem.call(this, key, value);
+          if (this === window.localStorage && syncEnabled) {
+            db.from('local_storage_sync').upsert(
+              {
+                key: String(key),
+                value: String(value),
+                updated_at: new Date().toISOString()
+              },
+              { onConflict: 'key' }
+            ).then(({ error }) => {
+              if (error) console.warn('云同步失败:', error);
+            });
+          }
+        };
+
+        Storage.prototype.removeItem = function (key) {
+          origRemoveItem.call(this, key);
+          if (this === window.localStorage && syncEnabled) {
+            db.from('local_storage_sync')
+              .delete()
+              .eq('key', String(key))
+              .then(({ error }) => {
+                if (error) console.warn('云删除失败:', error);
+              });
+          }
+        };
+
+        // 给原程序初始化时间，再开启自动上传
+        setTimeout(() => {
+          syncEnabled = true;
+        }, 3000);
+      })();
+    </script>
   </body>
 </html>
